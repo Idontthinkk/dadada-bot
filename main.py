@@ -123,13 +123,9 @@ class VerifyStartView(discord.ui.View):
         
         embed = discord.Embed(
             title="Инструкция по верификации",
-            description=f"1. Ваш код: **`{code}`**
-"
-                        f"2. Нажмите кнопку ниже, чтобы зайти в плейс.
-"
-                        f"3. Введите этот код в игре.
-
-"
+            description=f"1. Ваш код: **`{code}`**\n"
+                        f"2. Нажмите кнопку ниже, чтобы зайти в плейс.\n"
+                        f"3. Введите этот код в игре.\n\n"
                         f"*Код действует 10 минут.*",
             color=discord.Color.blue()
         )
@@ -164,9 +160,7 @@ class MyBot(commands.Bot):
                 if not found_panel:
                     embed = discord.Embed(
                         title="Верификация аккаунта",
-                        description="Нажмите на кнопку ниже, чтобы привязать аккаунт Roblox к вашему Discord.
-
-*Безопасно: мы не запрашиваем данные вашего аккаунта, вы просто зайдете в плейс.*",
+                        description="Нажмите на кнопку ниже, чтобы привязать аккаунт Roblox к вашему Discord.\n\n*Безопасно: мы не запрашиваем данные вашего аккаунта, вы просто зайдете в плейс.*",
                         color=discord.Color.blue()
                     )
                     embed.set_image(url=MAIN_MENU_IMAGE)
@@ -348,20 +342,14 @@ async def check_firebase_codes():
                                 try:
                                     embed = discord.Embed(
                                         title="✅ Успешная верификация!",
-                                        description="Ваш аккаунт Discord успешно привязан к Roblox.
-"
-                                                    "Теперь вам доступны все серверы проекта ССРП.
-
-"
-                                                    "**Если это не ваш аккаунт**, немедленно напишите в техническую поддержку проекта.
-
-"
+                                        description="Ваш аккаунт Discord успешно привязан к Roblox.\n"
+                                                    "Теперь вам доступны все серверы проекта ССРП.\n\n"
+                                                    "**Если это не ваш аккаунт**, немедленно напишите в техническую поддержку проекта.\n\n"
                                                     "*Приятной игры на проекте!*",
                                         color=discord.Color.green()
                                     )
                                     embed.add_field(name="Ваш Discord", value=member.mention, inline=True)
-                                    embed.add_field(name="Ваш Roblox", value=f"[Профиль](https://www.roblox.com/users/{roblox_id}/profile)
-ID: `{roblox_id}`", inline=True)
+                                    embed.add_field(name="Ваш Roblox", value=f"[Профиль](https://www.roblox.com/users/{roblox_id}/profile)\nID: `{roblox_id}`", inline=True)
                                     if avatar_url: embed.set_thumbnail(url=avatar_url)
                                     await member.send(embed=embed)
                                 except: pass
@@ -467,10 +455,7 @@ async def update_all_nicks(interaction: discord.Interaction):
         except:
             error_count += 1
 
-    await interaction.followup.send(f"✅ Готово!
-Обновлено: **{updated_count}**
-Ошибка API: **{error_count}**
-Нет прав: **{no_rights}**")
+    await interaction.followup.send(f"✅ Готово!\nОбновлено: **{updated_count}**\nОшибка API: **{error_count}**\nНет прав: **{no_rights}**")
 
 @bot.tree.command(name="список_зареганных", description="[АДМИН] Показать всех верифицированных игроков")
 @is_creator()
@@ -505,8 +490,7 @@ async def list_registered(interaction: discord.Interaction):
         for discord_id, roblox_id in chunk:
             member = guild.get_member(discord_id) if guild else None
             name = member.mention if member else f"`{discord_id}`"
-            text += f"{name} | Roblox ID: `{roblox_id}`
-"
+            text += f"{name} | Roblox ID: `{roblox_id}`\n"
             
         embed.description = text
         embed.set_footer(text=f"Всего в базе: {len(linked_users)}")
@@ -551,8 +535,7 @@ async def debug_chsp(interaction: discord.Interaction, link: str):
     if matches:
         chunks = [matches[i:i + 15] for i in range(0, len(matches), 15)]
         for idx, chunk in enumerate(chunks):
-            embed.add_field(name=f"Совпадения (часть {idx+1})", value="
-".join(chunk), inline=False)
+            embed.add_field(name=f"Совпадения (часть {idx+1})", value="\n".join(chunk), inline=False)
     else:
         embed.description = "❌ В этой группе нет никого из верифицированных пользователей."
         
@@ -572,10 +555,7 @@ async def add_chsp(interaction: discord.Interaction, link: str, reason: str):
     db.add_chsp_group(group_id, group_name, link, reason, interaction.user.name)
     forum_channel = bot.get_channel(CHSP_FORUM_ID)
     if isinstance(forum_channel, discord.ForumChannel):
-        try: await forum_channel.create_thread(name=f"ЧСП | {group_name}", embed=discord.Embed(description=f"# 🚫 ЧСП | {group_name}
-**Ссылка:** [Перейти]({link})
-**Причина:** {reason}
-**Модератор:** {interaction.user.mention}", color=discord.Color(16711680)))
+        try: await forum_channel.create_thread(name=f"ЧСП | {group_name}", embed=discord.Embed(description=f"# 🚫 ЧСП | {group_name}\n**Ссылка:** [Перейти]({link})\n**Причина:** {reason}\n**Модератор:** {interaction.user.mention}", color=discord.Color(16711680)))
         except: pass
     asyncio.create_task(perform_global_chsp_check())
 
@@ -629,17 +609,9 @@ async def list_bans(interaction: discord.Interaction):
     bans = db.get_all_bans()
     if not bans: return await interaction.followup.send("📭 Пусто.")
     for i in range(0, len(bans), 5):
-        desc = "# 📋 ОЧС
-
-"
+        desc = "# 📋 ОЧС\n\n"
         for d_id, d_name, r_nick, reason, mod, date, proof in bans[i:i+5]:
-            desc += f"**👤 {d_name}** (`{d_id}`)
-**R:** {r_nick}
-**Причина:** {reason}
-**Мод:** {mod}
-**Дата:** {date}
-
-"
+            desc += f"**👤 {d_name}** (`{d_id}`)\n**R:** {r_nick}\n**Причина:** {reason}\n**Мод:** {mod}\n**Дата:** {date}\n\n"
         await interaction.followup.send(embed=discord.Embed(description=desc, color=discord.Color(16711680)))
 
 # --- РОЛИ ---
@@ -669,9 +641,7 @@ async def profile(interaction: discord.Interaction, user: discord.User = None):
     target = user or interaction.user
     roblox_id = db.check_link(target.id)
     if not roblox_id: return await interaction.followup.send(f"❌ {target.mention} не верифицирован. Нажмите кнопку в канале верификации.", ephemeral=True)
-    embed = discord.Embed(description=f"## 👤 {target.mention}
-**Roblox ID:** `{roblox_id}`
-[Профиль](https://www.roblox.com/users/{roblox_id}/profile)", color=discord.Color(16711680))
+    embed = discord.Embed(description=f"## 👤 {target.mention}\n**Roblox ID:** `{roblox_id}`\n[Профиль](https://www.roblox.com/users/{roblox_id}/profile)", color=discord.Color(16711680))
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 # =====================================================================
@@ -739,12 +709,7 @@ async def perform_global_chsp_check():
                             member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
                             if member:
                                 view = CheckGroupView(group_id)
-                                dm_text = f"# ⚠️ ВНИМАНИЕ!
-Вы в проекте **{group_name}**.
-**У вас {hours} часов на выход.**
-⏰ <t:{int(deadline)}:F>
-
-🔹 [Выйти]({group_link})"
+                                dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас {hours} часов на выход.**\n⏰ <t:{int(deadline)}:F>\n\n🔹 [Выйти]({group_link})"
                                 await member.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
                                 db.add_pending_chsp(discord_id, roblox_id, group_id, deadline)
                                 if discord_id not in pending_dict: pending_dict[discord_id] = {}
@@ -759,8 +724,7 @@ async def perform_global_chsp_check():
                     db.add_strike(discord_id)
                     try:
                         member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
-                        if member: await member.send(embed=discord.Embed(description=f"✅ **Обвинения сняты**
-Вы вышли из плохой группы.", color=discord.Color.green()))
+                        if member: await member.send(embed=discord.Embed(description=f"✅ **Обвинения сняты**\nВы вышли из плохой группы.", color=discord.Color.green()))
                     except: pass
                     del pending_dict[discord_id][group_id]
                     
@@ -776,9 +740,7 @@ async def check_deadlines_loop():
         try:
             user = await bot.fetch_user(d_id)
             view = CheckGroupView(g_id)
-            await user.send(embed=discord.Embed(description=f"🚨 **ОСТАЛСЯ 1 ЧАС!**
-Группа **{g_name}**.
-<t:{int(dl)}:R>", color=discord.Color.red()), view=view)
+            await user.send(embed=discord.Embed(description=f"🚨 **ОСТАЛСЯ 1 ЧАС!**\nГруппа **{g_name}**.\n<t:{int(dl)}:R>", color=discord.Color.red()), view=view)
             db.update_reminder_flag(d_id, g_id, "notified_1h")
         except: pass
 
@@ -795,26 +757,16 @@ async def check_deadlines_loop():
 async def perform_ochs(user: discord.User, reason: str, roblox_nick: str, proof: str, moderator_name: str):
     now = datetime.datetime.now()
     time_str = now.strftime("%d.%m.%Y в %H:%M")
-    try: await user.send(embed=discord.Embed(description=f"# 🚫 БЛОКИРОВКА
-**Причина:** {reason}
-**Модератор:** {moderator_name}
-**Дата:** {time_str}
-
-{APPEAL_LINK}", color=discord.Color(16711680)))
+    try: await user.send(embed=discord.Embed(description=f"# 🚫 БЛОКИРОВКА\n**Причина:** {reason}\n**Модератор:** {moderator_name}\n**Дата:** {time_str}\n\n{APPEAL_LINK}", color=discord.Color(16711680)))
     except: pass
 
     forum_channel = bot.get_channel(KAP_FORUM_ID)
     forum_embed = discord.Embed(
-        description=f"# ОЧС | {user.name}
-"
-                    f"**Discord:** {user.mention} (`{user.name}`)
-"
-                    f"**Roblox:** `{roblox_nick}`
-"
-                    f"**Причина:** {reason}
-"
-                    f"**Модератор:** {moderator_name}
-"
+        description=f"# ОЧС | {user.name}\n"
+                    f"**Discord:** {user.mention} (`{user.name}`)\n"
+                    f"**Roblox:** `{roblox_nick}`\n"
+                    f"**Причина:** {reason}\n"
+                    f"**Модератор:** {moderator_name}\n"
                     f"**Дата:** {time_str}",
         color=discord.Color(16711680)
     )
@@ -847,7 +799,6 @@ async def handle_unban(interaction: discord.Interaction, user: discord.User):
         db.remove_pending_chsp(user.id)
         db_status = "✅ Удален"
     except: db_status = "❌ Ошибка"
-    await interaction.followup.send(embed=discord.Embed(description=f"# ✅ Вынесен из ОЧС {user.mention}
-{db_status}", color=discord.Color(16711680)))
+    await interaction.followup.send(embed=discord.Embed(description=f"# ✅ Вынесен из ОЧС {user.mention}\n{db_status}", color=discord.Color(16711680)))
 
 bot.run(TOKEN)
