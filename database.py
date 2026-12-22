@@ -1,11 +1,12 @@
 import sqlite3
 import datetime
-
 import os
+
 DB_NAME = os.path.join(os.environ.get("DATA_DIR", "/app/data"), "bot_data.db")
 
 def init_db():
     try:
+        os.makedirs(os.path.dirname(DB_NAME), exist_ok=True)
         conn = sqlite3.connect(DB_NAME)
         c = conn.cursor()
         
@@ -23,7 +24,6 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS chsp_strikes 
                      (discord_id INTEGER PRIMARY KEY, strikes INTEGER DEFAULT 0)''')
         
-        # Таблица для кодов верификации
         c.execute('''CREATE TABLE IF NOT EXISTS verify_codes 
                      (code TEXT PRIMARY KEY, discord_id INTEGER, expire_at REAL)''')
         
@@ -41,12 +41,12 @@ def init_db():
     except sqlite3.Error as e:
         print(f"[!] Ошибка инициализации БД: {e}")
 
-# === ФУНКЦИИ ДЛЯ ВЕРИФИКАЦИИ ===
+# === ФУНКЦИИ ДЛЯ ВЕРИФИКАЦИИ И СВЯЗОК ===
 def add_verify_code(code, discord_id):
     conn = sqlite3.connect(DB_NAME)
     try:
         c = conn.cursor()
-        expire_at = datetime.datetime.now().timestamp() + 600 # 10 минут
+        expire_at = datetime.datetime.now().timestamp() + 600
         c.execute("INSERT OR REPLACE INTO verify_codes VALUES (?, ?, ?)", (code, discord_id, expire_at))
         conn.commit()
     finally:
@@ -60,7 +60,7 @@ def get_discord_id_by_code(code):
         res = c.fetchone()
         if res:
             if res[1] > datetime.datetime.now().timestamp():
-                return res[0] # Код действителен
+                return res[0]
             else:
                 c.execute("DELETE FROM verify_codes WHERE code = ?", (code,))
                 conn.commit()
@@ -78,6 +78,27 @@ def check_link(discord_id):
     finally:
         conn.close()
 
+def get_discord_by_roblox(roblox_id):
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        c = conn.cursor()
+        c.execute("SELECT discord_id FROM links WHERE roblox_id = ?", (int(roblox_id),))
+        res = c.fetchone()
+        return res[0] if res else None
+    finally:
+        conn.close()
+
+def unlink_user(discord_id):
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        c = conn.cursor()
+        c.execute("DELETE FROM links WHERE discord_id = ?", (discord_id,))
+        deleted = c.rowcount > 0
+        conn.commit()
+        return deleted
+    finally:
+        conn.close()
+
 def remove_verify_code(code):
     conn = sqlite3.connect(DB_NAME)
     try:
@@ -87,21 +108,50 @@ def remove_verify_code(code):
     finally:
         conn.close()
 
-# === ОСНОВНЫЕ ФУНКЦИИ ===
 def link_user(discord_id, roblox_id):
     conn = sqlite3.connect(DB_NAME)
     try:
         c = conn.cursor()
-        c.execute("INSERT OR REPLACE INTO links VALUES (?, ?)", (discord_id, roblox_id))
+        c.execute("INSERT OR REPLACE INTO links VALUES (?, ?)", (discord_id, int(roblox_id)))
         conn.commit()
     finally:
         conn.close()
 
+# === ВРЕМЕННЫЕ РОЛИ ===
+def add_temp_role(discord_id, role_id, expire_at):
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        c = conn.cursor()
+        c.execute("INSERT INTO temp_roles (discord_id, role_id, expire_at) VALUES (?, ?, ?)", (discord_id, role_id, expire_at))
+        conn.commit()
+    finally:
+        conn.close()
+
+def get_expired_temp_roles():
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        c = conn.cursor()
+        now = datetime.datetime.now().timestamp()
+        c.execute("SELECT id, discord_id, role_id FROM temp_roles WHERE expire_at <= ?", (now,))
+        return c.fetchall()
+    finally:
+        conn.close()
+
+def remove_temp_role_record(record_id):
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        c = conn.cursor()
+        c.execute("DELETE FROM temp_roles WHERE id = ?", (record_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+# === ОСНОВНЫЕ ФУНКЦИИ (БАНЫ И ЧСП) ===
 def get_all_bans():
     conn = sqlite3.connect(DB_NAME)
     try:
         c = conn.cursor()
-        c.execute("SELECT discord_id, discord_name, roblox_nick, reason, moderator, date, proof FROM bans ORDER BY date DESC")
+        c.execute("SELECT discord_id, discord_name, roblox_nick, reason, moderator, date, proof FROM bans ORDER BY id DESC")
         return c.fetchall()
     finally:
         conn.close()
@@ -211,6 +261,8 @@ def get_warnings_to_send():
         conn.close()
 
 def update_reminder_flag(discord_id, group_id, flag_name):
+    if flag_name not in ("notified_12h", "notified_1h"):
+        raise ValueError("Недопустимое имя колонки")
     conn = sqlite3.connect(DB_NAME)
     try:
         c = conn.cursor()
