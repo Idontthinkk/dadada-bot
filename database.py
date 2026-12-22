@@ -10,22 +10,22 @@ def init_db():
         conn = sqlite3.connect(DB_NAME)
         c = conn.cursor()
         
-        c.execute('''CREATE TABLE IF NOT EXISTS links (discord_id INTEGER PRIMARY KEY, roblox_id INTEGER)''')
-        c.execute('''CREATE TABLE IF NOT EXISTS temp_roles (id INTEGER PRIMARY KEY AUTOINCREMENT, discord_id INTEGER, role_id INTEGER, expire_at REAL)''')
-        c.execute('''CREATE TABLE IF NOT EXISTS bans (id INTEGER PRIMARY KEY AUTOINCREMENT, discord_id INTEGER, discord_name TEXT, roblox_nick TEXT, reason TEXT, moderator TEXT, date TEXT, proof TEXT)''')
-        c.execute('''CREATE INDEX IF NOT EXISTS idx_bans_date ON bans(date)''')
+        c.execute("""CREATE TABLE IF NOT EXISTS links (discord_id INTEGER PRIMARY KEY, roblox_id INTEGER)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS temp_roles (id INTEGER PRIMARY KEY AUTOINCREMENT, discord_id INTEGER, role_id INTEGER, expire_at REAL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS bans (id INTEGER PRIMARY KEY AUTOINCREMENT, discord_id INTEGER, discord_name TEXT, roblox_nick TEXT, reason TEXT, moderator TEXT, date TEXT, proof TEXT)""")
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_bans_date ON bans(date)""")
         
-        c.execute('''CREATE TABLE IF NOT EXISTS chsp_groups 
-                     (group_id INTEGER PRIMARY KEY, group_name TEXT, group_link TEXT, reason TEXT, moderator TEXT, date TEXT)''')
+        c.execute("""CREATE TABLE IF NOT EXISTS chsp_groups 
+                     (group_id INTEGER PRIMARY KEY, group_name TEXT, group_link TEXT, reason TEXT, moderator TEXT, date TEXT)""")
                      
-        c.execute('''CREATE TABLE IF NOT EXISTS chsp_pending 
-                     (discord_id INTEGER, roblox_id INTEGER, group_id INTEGER, deadline REAL, PRIMARY KEY(discord_id, group_id))''')
+        c.execute("""CREATE TABLE IF NOT EXISTS chsp_pending 
+                     (discord_id INTEGER, roblox_id INTEGER, group_id INTEGER, deadline REAL, PRIMARY KEY(discord_id, group_id))""")
                       
-        c.execute('''CREATE TABLE IF NOT EXISTS chsp_strikes 
-                     (discord_id INTEGER PRIMARY KEY, strikes INTEGER DEFAULT 0)''')
+        c.execute("""CREATE TABLE IF NOT EXISTS chsp_strikes 
+                     (discord_id INTEGER PRIMARY KEY, strikes INTEGER DEFAULT 0)""")
         
-        c.execute('''CREATE TABLE IF NOT EXISTS verify_codes 
-                     (code TEXT PRIMARY KEY, discord_id INTEGER, expire_at REAL)''')
+        c.execute("""CREATE TABLE IF NOT EXISTS verify_codes 
+                     (code TEXT PRIMARY KEY, discord_id INTEGER, expire_at REAL)""")
         
         c.execute("PRAGMA table_info(chsp_pending)")
         columns = [col[1] for col in c.fetchall()]
