@@ -151,17 +151,31 @@ class VerifyStartView(discord.ui.View):
 class MyBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix="!", intents=intents)
+        self._startup_done = False
 
     async def setup_hook(self):
         db.init_db()
         self.add_view(VerifyStartView())
         self.add_dynamic_items(DynamicLeaveButton)
         
+        # Очищаем старые серверные дубликаты команд и оставляем только глобальные
+        for g_id in [MAIN_GUILD_ID, KAP_GUILD_ID]:
+            try:
+                g_obj = discord.Object(id=g_id)
+                self.tree.clear_commands(guild=g_obj)
+                await self.tree.sync(guild=g_obj)
+            except Exception as e:
+                print(f"[!] Ошибка очистки дублей на сервере {g_id}: {e}")
+
         await self.tree.sync()
-        print("[+] Команды синхронизированы глобально.")
+        print("[+] Команды синхронизированы глобально (дубликаты очищены).")
 
     async def on_ready(self):
+        if self._startup_done:
+            return
+        self._startup_done = True
         print(f'[+] Бот запущен как {self.user}')
+        
         if VERIFY_CHANNEL_ID != 0:
             channel = self.get_channel(VERIFY_CHANNEL_ID)
             if channel:
@@ -315,7 +329,11 @@ def extract_group_id(link: str):
 async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None, moderator_mention: str = "Система"):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
     if not channel:
-        return
+        try:
+            channel = await bot.fetch_channel(SUSPECTS_CHANNEL_ID)
+        except Exception as e:
+            print(f"[!] Не удалось найти канал подозреваемых {SUSPECTS_CHANNEL_ID}: {e}")
+            return
     
     existing_msg_id = db.get_suspect_msg_id(user.id)
     if existing_msg_id:
@@ -341,6 +359,11 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
 
 async def remove_suspect_entry(discord_id: int):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
+    if not channel:
+        try:
+            channel = await bot.fetch_channel(SUSPECTS_CHANNEL_ID)
+        except:
+            channel = None
     msg_id = db.get_suspect_msg_id(discord_id)
     if msg_id and channel:
         try:
@@ -440,7 +463,7 @@ async def test_db_dump(interaction: discord.Interaction):
         c.execute("SELECT group_id, group_name, reason, moderator, date FROM chsp_groups")
         chsp_rows = c.fetchall()
         
-        c.execute("SELECT discord_id, reason, added_by FROM suspects")
+        c.execute("SELECT * FROM suspects")
         suspects_rows = c.fetchall()
         
         c.execute("SELECT discord_id, roblox_id, group_id, deadline FROM chsp_pending")
@@ -466,9 +489,11 @@ async def test_db_dump(interaction: discord.Interaction):
     for d_id, r_id, g_id, dl in pending_rows:
         seen_ids.add(d_id)
         susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Roblox ID: `{r_id}` | Группа ID: `{g_id}` | Дедлайн: <t:{int(dl)}:R>")
-    for d_id, reason, added_by in suspects_rows:
+    for row in suspects_rows:
+        d_id = row[0]
         if d_id not in seen_ids:
-            susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Причина: {reason} | Внёс: {added_by}")
+            reason_val = row[2] if len(row) > 2 else "Не указана"
+            susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Причина: {reason_val}")
     susp_text = "\n".join(susp_lines) if susp_lines else "📭 Пусто"
 
     # 3. Список ОЧС
@@ -885,6 +910,15 @@ async def perform_global_chsp_check():
 
         if matched_group:
             g_id_int, group_name, group_link = matched_group
+            
+            member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
+            user_obj = member
+            if not user_obj:
+                try:
+                    user_obj = await bot.fetch_user(discord_id)
+                except:
+                    user_obj = None
+
             if discord_id not in pending_dict or g_id_int not in pending_dict[discord_id]:
                 strikes = db.get_strikes(discord_id)
                 hours = 12 if strikes > 0 else 72
@@ -895,14 +929,6 @@ async def perform_global_chsp_check():
                 pending_dict[discord_id][g_id_int] = True
                 warned_count += 1
 
-                member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
-                user_obj = member
-                if not user_obj:
-                    try:
-                        user_obj = await bot.fetch_user(discord_id)
-                    except:
-                        user_obj = None
-
                 if user_obj:
                     await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**", deadline)
 
@@ -912,6 +938,10 @@ async def perform_global_chsp_check():
                         dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас {hours} часов на выход.**\n⏰ <t:{int(deadline)}:F>\n\n🔹 [Выйти]({group_link})"
                         await user_obj.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
                     except: pass
+            else:
+                # Если игрок уже был в pending, но ещё не добавлен в канал подозреваемых — досылаем пост
+                if user_obj and not db.get_suspect_msg_id(discord_id):
+                    await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**")
         else:
             if discord_id in pending_dict:
                 for g_id_int in list(pending_dict[discord_id].keys()):
