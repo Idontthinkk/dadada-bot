@@ -98,7 +98,7 @@ class DynamicLeaveButton(discord.ui.DynamicItem[discord.ui.Button], template=r'c
         else:
             db.remove_pending_chsp(interaction.user.id, self.group_id)
             db.add_strike(interaction.user.id)
-            await remove_suspect_entry(interaction.user.id, self.group_id)
+            await remove_suspect_entry(interaction.user.id)
             await interaction.followup.send(f"✅ **Спасибо! Вы вышли из {group_name}.**", ephemeral=True)
             self.item.disabled = True
             try:
@@ -312,12 +312,12 @@ def extract_group_id(link: str):
 # =====================================================================
 # СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ В КАП)
 # =====================================================================
-async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None):
+async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None, moderator_mention: str = "Система"):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
     if not channel:
         return
     
-    existing_msg_id = db.get_suspect_msg_id(user.id, group_id)
+    existing_msg_id = db.get_suspect_msg_id(user.id)
     if existing_msg_id:
         return
 
@@ -335,35 +335,20 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
     )
     try:
         msg = await channel.send(embed=embed)
-        db.add_suspect(user.id, group_id, msg.id, reason)
+        db.add_suspect(user.id, msg.id, reason, moderator_mention)
     except Exception as e:
         print(f"[!] Ошибка отправки в канал подозреваемых: {e}")
 
-async def remove_suspect_entry(discord_id: int, group_id: int = None):
+async def remove_suspect_entry(discord_id: int):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
-    if group_id is not None:
-        msg_id = db.get_suspect_msg_id(discord_id, group_id)
-        if msg_id and channel:
-            try:
-                msg = await channel.fetch_message(msg_id)
-                await msg.delete()
-            except:
-                pass
-        db.remove_suspect(discord_id, group_id)
-    else:
-        conn = sqlite3.connect(db.DB_NAME)
-        c = conn.cursor()
-        c.execute("SELECT group_id, message_id FROM suspects WHERE discord_id = ?", (discord_id,))
-        rows = c.fetchall()
-        conn.close()
-        for g_id, m_id in rows:
-            if m_id and channel:
-                try:
-                    msg = await channel.fetch_message(m_id)
-                    await msg.delete()
-                except:
-                    pass
-        db.remove_suspect(discord_id)
+    msg_id = db.get_suspect_msg_id(discord_id)
+    if msg_id and channel:
+        try:
+            msg = await channel.fetch_message(msg_id)
+            await msg.delete()
+        except:
+            pass
+    db.remove_suspect(discord_id)
 
 # =====================================================================
 # ВЕРИФИКАЦИЯ
@@ -442,6 +427,93 @@ async def firebase_verification_loop(): await check_firebase_codes()
 # КОМАНДЫ
 # =====================================================================
 
+# --- ТЕСТ-ДИАГНОСТИКА БАЗЫ ДАННЫХ (ЛИЧНО СОЗДАТЕЛЮ) ---
+@bot.tree.command(name="тест_база", description="[АДМИН] Вывести списки ЧСП групп, подозреваемых и ОЧС лично в ЛС")
+@is_creator()
+async def test_db_dump(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    
+    try:
+        conn = sqlite3.connect(db.DB_NAME)
+        c = conn.cursor()
+        
+        c.execute("SELECT group_id, group_name, reason, moderator, date FROM chsp_groups")
+        chsp_rows = c.fetchall()
+        
+        c.execute("SELECT discord_id, reason, added_by FROM suspects")
+        suspects_rows = c.fetchall()
+        
+        c.execute("SELECT discord_id, roblox_id, group_id, deadline FROM chsp_pending")
+        pending_rows = c.fetchall()
+        
+        c.execute("SELECT discord_id, discord_name, roblox_nick, reason, moderator, date FROM bans ORDER BY id DESC")
+        bans_rows = c.fetchall()
+        
+        conn.close()
+    except Exception as e:
+        return await interaction.followup.send(f"❌ Ошибка чтения БД: `{e}`", ephemeral=True)
+
+    # 1. Группы в ЧСП
+    if chsp_rows:
+        chsp_lines = [f"• **{g_name}** (`{g_id}`) — {reason} | Мод: {mod} ({date})" for g_id, g_name, reason, mod, date in chsp_rows]
+        chsp_text = "\n".join(chsp_lines)
+    else:
+        chsp_text = "📭 Пусто"
+
+    # 2. Подозреваемые (таблица suspects + таймеры chsp_pending)
+    susp_lines = []
+    seen_ids = set()
+    for d_id, r_id, g_id, dl in pending_rows:
+        seen_ids.add(d_id)
+        susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Roblox ID: `{r_id}` | Группа ID: `{g_id}` | Дедлайн: <t:{int(dl)}:R>")
+    for d_id, reason, added_by in suspects_rows:
+        if d_id not in seen_ids:
+            susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Причина: {reason} | Внёс: {added_by}")
+    susp_text = "\n".join(susp_lines) if susp_lines else "📭 Пусто"
+
+    # 3. Список ОЧС
+    if bans_rows:
+        bans_lines = [f"• **{d_name}** (`{d_id}`) | R: `{r_nick}` — {reason} ({date})" for d_id, d_name, r_nick, reason, mod, date in bans_rows]
+        bans_text = "\n".join(bans_lines)
+    else:
+        bans_text = "📭 Пусто"
+
+    sections = [
+        ("🚫 ГРУППЫ В ЧСП", chsp_text, discord.Color.dark_red()),
+        ("🕵️ СПИСОК ПОДОЗРЕВАЕМЫХ И ПРЕДУПРЕЖДЕНИЙ", susp_text, discord.Color.orange()),
+        ("⛔ СПИСОК ОЧС", bans_text, discord.Color.red())
+    ]
+
+    try:
+        for title, content, color in sections:
+            if len(content) <= 3800:
+                await interaction.user.send(embed=discord.Embed(title=title, description=content, color=color))
+            else:
+                lines = content.split("\n")
+                chunk = ""
+                part = 1
+                for line in lines:
+                    if len(chunk) + len(line) + 2 > 3800:
+                        await interaction.user.send(embed=discord.Embed(title=f"{title} (ч. {part})", description=chunk, color=color))
+                        chunk = line + "\n"
+                        part += 1
+                    else:
+                        chunk += line + "\n"
+                if chunk:
+                    await interaction.user.send(embed=discord.Embed(title=f"{title} (ч. {part})", description=chunk, color=color))
+        
+        await interaction.followup.send(
+            f"✅ Сводка отправлена тебе в личные сообщения!\n"
+            f"• Групп в ЧСП: **{len(chsp_rows)}**\n"
+            f"• Подозреваемых/с предупреждением: **{len(susp_lines)}**\n"
+            f"• В ОЧС: **{len(bans_rows)}**",
+            ephemeral=True
+        )
+    except discord.Forbidden:
+        await interaction.followup.send("❌ Не удалось отправить сообщение в ЛС (у тебя закрыты личные сообщения от бота).", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Ошибка при отправке: `{e}`", ephemeral=True)
+
 # --- ПОДОЗРЕВАЕМЫЙ ---
 @bot.tree.command(name="подозреваемый", description="[КАП/ОЧС] Внести или вынести игрока из списка подозреваемых")
 @app_commands.describe(action="Выберите действие", user="Пользователь Discord", reason="Причина (обязательно при внесении)")
@@ -456,7 +528,7 @@ async def suspect_cmd(interaction: discord.Interaction, action: app_commands.Cho
         if not reason:
             return await interaction.followup.send("❌ Укажите причину при внесении в список подозреваемых.", ephemeral=True)
         roblox_id = db.check_link(user.id)
-        await add_suspect_entry(user, roblox_id, 0, f"{reason} (Внёс: {interaction.user.mention})")
+        await add_suspect_entry(user, roblox_id, 0, f"{reason} (Внёс: {interaction.user.mention})", moderator_mention=interaction.user.mention)
         await interaction.followup.send(f"✅ Пользователь {user.mention} внесён в список подозреваемых.", ephemeral=True)
     else:
         await remove_suspect_entry(user.id)
@@ -845,7 +917,7 @@ async def perform_global_chsp_check():
                 for g_id_int in list(pending_dict[discord_id].keys()):
                     db.remove_pending_chsp(discord_id, g_id_int)
                     db.add_strike(discord_id)
-                    await remove_suspect_entry(discord_id, g_id_int)
+                    await remove_suspect_entry(discord_id)
                     try:
                         member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
                         if member: await member.send(embed=discord.Embed(description=f"✅ **Обвинения сняты**\nВы вышли из плохой группы.", color=discord.Color.green()))
@@ -878,7 +950,7 @@ async def check_deadlines_loop():
             r_str = f"{r_name} (ID: {r_id})" if r_name else f"ID: {r_id}"
             await perform_ochs(user, f"Не вышел из ЧСП ({g_name})", r_str, None, "Система")
             db.remove_pending_chsp(d_id, g_id)
-            await remove_suspect_entry(d_id, g_id)
+            await remove_suspect_entry(d_id)
         except: pass
 
 async def perform_ochs(user: discord.User, reason: str, roblox_nick: str, proof: str, moderator_name: str):
