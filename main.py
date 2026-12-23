@@ -14,9 +14,9 @@ import database as db
 load_dotenv()
 
 TOKEN = os.getenv('DISCORD_TOKEN')
-FIREBASE_URL = "https://ssrpbot-2ac7b-default-rtdb.firebaseio.com"
+FIREBASE_URL = "https://ssrpbot-2ac7b-default-rtdb.firebaseio.com" 
 
-VERIFY_CHANNEL_ID = 1569796058413015090
+VERIFY_CHANNEL_ID = 1569796058413015090 
 
 KAP_GUILD_ID = 1294612883304353812
 MAIN_GUILD_ID = 1292881174443720767
@@ -32,7 +32,7 @@ CREATOR_ID = 939996361712074832
 OCHS_ROLE_1 = 1360357746972819476
 OCHS_ROLE_2 = 1358192820900466932
 
-VERIFY_ROLE_ID = 1569799728210772059
+VERIFY_ROLE_ID = 1569799728210772059 
 UNREGISTERED_ROLE_ID = 1511000147969048699
 ROBLOX_PLACE_LINK = "https://www.roblox.com/games/86704551294131/1979"
 
@@ -85,17 +85,17 @@ class DynamicLeaveButton(discord.ui.DynamicItem[discord.ui.Button], template=r'c
         roblox_id = db.check_link(interaction.user.id)
         if not roblox_id:
             return await interaction.followup.send("❌ Вы не верифицированы.", ephemeral=True)
-
+        
         g_info = db.get_chsp_group_by_id(self.group_id)
         group_name = g_info[0] if g_info else f"ID {self.group_id}"
-
+        
         user_groups = await get_user_roblox_groups(roblox_id)
         if self.group_id in user_groups:
             await interaction.followup.send(f"❌ **Вы все еще в группе {group_name}!**", ephemeral=True)
         else:
             db.remove_pending_chsp(interaction.user.id, self.group_id)
             db.add_strike(interaction.user.id)
-            await remove_suspect_entry(interaction.user.id)
+            await remove_suspect_entry(interaction.user.id, self.group_id)
             await interaction.followup.send(f"✅ **Спасибо! Вы вышли из {group_name}.**", ephemeral=True)
             self.item.disabled = True
             try:
@@ -114,8 +114,7 @@ class VerifyStartView(discord.ui.View):
 
     @discord.ui.button(label="Пройти верификацию", style=discord.ButtonStyle.success, custom_id="btn_start_verify")
     async def start_verify(self, interaction: discord.Interaction, button: discord.ui.Button):
-        roblox_id = db.check_link(interaction.user.id)
-        if roblox_id:
+        if db.check_link(interaction.user.id):
             guild = bot.get_guild(MAIN_GUILD_ID)
             member = guild.get_member(interaction.user.id) if guild else None
             if member:
@@ -125,15 +124,14 @@ class VerifyStartView(discord.ui.View):
                     await member.add_roles(role_verify)
                 if role_unreg and role_unreg in member.roles:
                     await member.remove_roles(role_unreg)
-                await apply_main_guild_nick(member, roblox_id)
             return await interaction.response.send_message("✅ Вы уже верифицированы! Роль выдана.", ephemeral=True)
 
         code = f"SSRP-{random.randint(10000, 99999)}"
         await push_code_to_firebase(code, interaction.user.id)
-
+        
         view = discord.ui.View()
         view.add_item(discord.ui.Button(label="Перейти в плейс", style=discord.ButtonStyle.link, url=ROBLOX_PLACE_LINK))
-
+        
         embed = discord.Embed(
             title="Инструкция по верификации",
             description=f"1. Ваш код: **`{code}`**\n"
@@ -155,7 +153,7 @@ class MyBot(commands.Bot):
         db.init_db()
         self.add_view(VerifyStartView())
         self.add_dynamic_items(DynamicLeaveButton)
-
+        
         await self.tree.sync()
         print("[+] Команды синхронизированы глобально.")
 
@@ -169,7 +167,7 @@ class MyBot(commands.Bot):
                     if msg.author == self.user and msg.embeds and msg.components:
                         found_panel = True
                         break
-
+                
                 if not found_panel:
                     embed = discord.Embed(
                         title="Верификация аккаунта",
@@ -184,8 +182,6 @@ class MyBot(commands.Bot):
         if not check_deadlines_loop.is_running(): check_deadlines_loop.start()
         if not check_temp_roles_loop.is_running(): check_temp_roles_loop.start()
 
-        asyncio.create_task(sync_all_main_guild_nicks())
-
 bot = MyBot()
 
 # =====================================================================
@@ -194,18 +190,10 @@ bot = MyBot()
 @bot.event
 async def on_member_join(member):
     if member.guild.id == MAIN_GUILD_ID:
-        roblox_id = db.check_link(member.id)
-        if roblox_id:
-            role_verify = member.guild.get_role(VERIFY_ROLE_ID)
-            if role_verify:
-                try: await member.add_roles(role_verify)
-                except: pass
-            await apply_main_guild_nick(member, roblox_id)
-        else:
-            role = member.guild.get_role(UNREGISTERED_ROLE_ID)
-            if role:
-                try: await member.add_roles(role)
-                except: pass
+        role = member.guild.get_role(UNREGISTERED_ROLE_ID)
+        if role:
+            try: await member.add_roles(role)
+            except: pass
 
 # =====================================================================
 # ПРОВЕРКА ПРАВ
@@ -229,35 +217,14 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 # =====================================================================
 # ФУНКЦИИ ДЛЯ РОБЛОКСА И НИКОВ
 # =====================================================================
-async def get_all_group_members(group_id):
-    members = set()
-    cursor = ""
-    headers = {"User-Agent": "Mozilla/5.0"}
-
-    async with aiohttp.ClientSession() as session:
-        while True:
-            url = f"https://groups.roblox.com/v1/groups/{group_id}/users?limit=100&sortOrder=Asc"
-            if cursor: url += f"&cursor={cursor}"
-
-            try:
-                async with session.get(url, headers=headers) as resp:
-                    if resp.status == 403: return None
-                    if resp.status == 429:
-                        await asyncio.sleep(5)
-                        continue
-                    if resp.status != 200: break
-
-                    data = await resp.json()
-                    for user in data.get("data", []):
-                        members.add(user["user"]["userId"])
-
-                    cursor = data.get("nextPageCursor")
-                    if not cursor: break
-                    await asyncio.sleep(0.5)
-            except Exception as e:
-                print(f"[!] Ошибка парсинга группы {group_id}: {e}")
-                break
-    return members
+def format_main_nick(member: discord.Member, roblox_username: str) -> str:
+    ds_display = member.global_name or member.name
+    new_nick = f"{ds_display} (@{roblox_username})"
+    if len(new_nick) > 32:
+        new_nick = f"@{roblox_username}"
+    if len(new_nick) > 32:
+        new_nick = new_nick[:32]
+    return new_nick
 
 async def get_roblox_username(roblox_id):
     url = f"https://users.roblox.com/v1/users/{roblox_id}"
@@ -271,50 +238,35 @@ async def get_roblox_username(roblox_id):
     except: pass
     return None
 
-async def apply_main_guild_nick(member: discord.Member, roblox_id: int, roblox_username: str = None):
-    if member.guild.id != MAIN_GUILD_ID:
-        return False
-    if not roblox_username:
-        roblox_username = await get_roblox_username(roblox_id)
-    if not roblox_username or not roblox_username.strip():
-        return False
-
-    ds_display = member.global_name or member.name
-    new_nick = f"{ds_display} (@{roblox_username})"
-    if len(new_nick) > 32:
-        new_nick = f"@{roblox_username}"
-    if len(new_nick) > 32:
-        new_nick = new_nick[:32]
-
-    if member.nick == new_nick:
-        return True
-
-    try:
-        await member.edit(nick=new_nick)
-        return True
-    except:
-        return False
-
-async def sync_all_main_guild_nicks():
-    await asyncio.sleep(5)
-    guild = bot.get_guild(MAIN_GUILD_ID)
-    if not guild:
-        return
-    try:
-        conn = sqlite3.connect(db.DB_NAME)
-        c = conn.cursor()
-        c.execute("SELECT discord_id, roblox_id FROM links")
-        linked_users = c.fetchall()
-        conn.close()
-    except:
-        return
-
-    for discord_id, roblox_id in linked_users:
-        member = guild.get_member(discord_id)
-        if not member:
-            continue
-        await apply_main_guild_nick(member, roblox_id)
-        await asyncio.sleep(1.2)
+async def get_all_group_members(group_id):
+    members = set()
+    cursor = ""
+    headers = {"User-Agent": "Mozilla/5.0"}
+    
+    async with aiohttp.ClientSession() as session:
+        while True:
+            url = f"https://groups.roblox.com/v1/groups/{group_id}/users?limit=100&sortOrder=Asc"
+            if cursor: url += f"&cursor={cursor}"
+            
+            try:
+                async with session.get(url, headers=headers) as resp:
+                    if resp.status == 403: return None
+                    if resp.status == 429:
+                        await asyncio.sleep(5)
+                        continue
+                    if resp.status != 200: break
+                    
+                    data = await resp.json()
+                    for user in data.get("data", []):
+                        members.add(int(user["user"]["userId"]))
+                    
+                    cursor = data.get("nextPageCursor")
+                    if not cursor: break
+                    await asyncio.sleep(0.5)
+            except Exception as e:
+                print(f"[!] Ошибка парсинга группы {group_id}: {e}")
+                break
+    return members
 
 async def get_user_roblox_groups(roblox_id):
     url = f"https://groups.roblox.com/v1/users/{roblox_id}/groups/roles"
@@ -325,9 +277,9 @@ async def get_user_roblox_groups(roblox_id):
                 async with session.get(url, headers=headers, timeout=10) as resp:
                     if resp.status == 200:
                         data = await resp.json()
-                        return [group["group"]["id"] for group in data.get("data", [])]
+                        return [int(group["group"]["id"]) for group in data.get("data", [])]
                     elif resp.status == 429:
-                        await asyncio.sleep(60)
+                        await asyncio.sleep(10)
                         continue
                     else: return []
         except Exception: await asyncio.sleep(2)
@@ -355,66 +307,58 @@ def extract_group_id(link: str):
 # =====================================================================
 # СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ В КАП)
 # =====================================================================
-async def add_suspect_entry(discord_id: int, roblox_id: int, reason: str, moderator: str = "Система"):
+async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
     if not channel:
         return
+    
+    existing_msg_id = db.get_suspect_msg_id(user.id, group_id)
+    if existing_msg_id:
+        return
 
-    roblox_nick = "Не привязан"
-    if roblox_id:
-        r_name = await get_roblox_username(roblox_id)
-        roblox_nick = f"@{r_name} (ID: {roblox_id})" if r_name else f"ID: {roblox_id}"
-
-    user = bot.get_user(discord_id)
-    if not user:
-        try: user = await bot.fetch_user(discord_id)
-        except: user = None
-
-    user_mention = user.mention if user else f"<@{discord_id}>"
-    user_tag = user.name if user else str(discord_id)
-    now_str = datetime.datetime.now().strftime("%d.%m.%Y в %H:%M")
+    r_nick = await get_roblox_username(roblox_id) if roblox_id else None
+    r_str = f"`{r_nick}` (ID: `{roblox_id}`)" if r_nick else (f"ID: `{roblox_id}`" if roblox_id else "`Не привязан`")
+    dl_str = f"\n**Дедлайн на выход:** <t:{int(deadline_ts)}:F> (<t:{int(deadline_ts)}:R>)" if deadline_ts else ""
 
     embed = discord.Embed(
         title="🕵️ Подозреваемый",
-        description=f"**Discord:** {user_mention} (`{user_tag}` | `{discord_id}`)\n"
-                    f"**Roblox:** `{roblox_nick}`\n"
-                    f"**Причина:** {reason}\n"
-                    f"**Внёс:** {moderator}\n"
-                    f"**Дата:** {now_str}",
-        color=discord.Color.orange()
+        description=f"**Игрок:** {user.mention} (`{user.name}` | `{user.id}`)\n"
+                    f"**Roblox:** {r_str}\n"
+                    f"**Причина:** {reason}{dl_str}",
+        color=discord.Color.orange(),
+        timestamp=datetime.datetime.now()
     )
     try:
         msg = await channel.send(embed=embed)
-        if hasattr(db, "add_suspect"):
-            db.add_suspect(discord_id, roblox_id, reason, moderator, msg.id)
+        db.add_suspect(user.id, group_id, msg.id, reason)
     except Exception as e:
         print(f"[!] Ошибка отправки в канал подозреваемых: {e}")
 
-async def remove_suspect_entry(discord_id: int):
+async def remove_suspect_entry(discord_id: int, group_id: int = None):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
-    msg_id = None
-    if hasattr(db, "get_suspect_msg_id"):
-        msg_id = db.get_suspect_msg_id(discord_id)
-    if hasattr(db, "remove_suspect"):
-        db.remove_suspect(discord_id)
-
-    if channel:
-        if msg_id:
+    if group_id is not None:
+        msg_id = db.get_suspect_msg_id(discord_id, group_id)
+        if msg_id and channel:
             try:
                 msg = await channel.fetch_message(msg_id)
                 await msg.delete()
-                return
             except:
                 pass
-        try:
-            async for msg in channel.history(limit=100):
-                if msg.author == bot.user and msg.embeds:
-                    desc = msg.embeds[0].description or ""
-                    if str(discord_id) in desc:
-                        await msg.delete()
-                        break
-        except:
-            pass
+        db.remove_suspect(discord_id, group_id)
+    else:
+        conn = sqlite3.connect(db.DB_NAME)
+        c = conn.cursor()
+        c.execute("SELECT group_id, message_id FROM suspects WHERE discord_id = ?", (discord_id,))
+        rows = c.fetchall()
+        conn.close()
+        for g_id, m_id in rows:
+            if m_id and channel:
+                try:
+                    msg = await channel.fetch_message(m_id)
+                    await msg.delete()
+                except:
+                    pass
+        db.remove_suspect(discord_id)
 
 # =====================================================================
 # ВЕРИФИКАЦИЯ
@@ -439,7 +383,7 @@ async def check_firebase_codes():
                             discord_id = info.get("discord_id")
                             roblox_id = info.get("roblox_id")
                             avatar_url = info.get("avatar_url", "")
-
+                            
                             existing_ds = db.get_discord_by_roblox(roblox_id)
                             if existing_ds and existing_ds != discord_id:
                                 guild = bot.get_guild(MAIN_GUILD_ID)
@@ -452,7 +396,8 @@ async def check_firebase_codes():
                                 continue
 
                             db.link_user(discord_id, roblox_id)
-
+                            roblox_username = await get_roblox_username(roblox_id)
+                            
                             guild = bot.get_guild(MAIN_GUILD_ID)
                             member = guild.get_member(discord_id) if guild else None
                             if member:
@@ -460,8 +405,12 @@ async def check_firebase_codes():
                                 role_unreg = guild.get_role(UNREGISTERED_ROLE_ID)
                                 if role_verify: await member.add_roles(role_verify)
                                 if role_unreg and role_unreg in member.roles: await member.remove_roles(role_unreg)
-
-                                await apply_main_guild_nick(member, roblox_id)
+                                
+                                try:
+                                    if roblox_username:
+                                        new_nick = format_main_nick(member, roblox_username)
+                                        await member.edit(nick=new_nick)
+                                except: pass
 
                                 try:
                                     embed = discord.Embed(
@@ -488,19 +437,21 @@ async def firebase_verification_loop(): await check_firebase_codes()
 # КОМАНДЫ
 # =====================================================================
 
-# --- ПОДОЗРЕВАЕМЫЕ ---
-@bot.tree.command(name="подозреваемый", description="Внести или вынести игрока из списка подозреваемых")
-@app_commands.describe(action="Действие (внести или вынести)", user="Пользователь Discord", reason="Причина (для внесения)")
+# --- ПОДОЗРЕВАЕМЫЙ ---
+@bot.tree.command(name="подозреваемый", description="[КАП/ОЧС] Внести или вынести игрока из списка подозреваемых")
+@app_commands.describe(action="Выберите действие", user="Пользователь Discord", reason="Причина (обязательно при внесении)")
 @app_commands.choices(action=[
-    app_commands.Choice(name="Внести", value="add"),
-    app_commands.Choice(name="Вынести", value="remove")
+    app_commands.Choice(name="Внести в список", value="add"),
+    app_commands.Choice(name="Вынести из списка", value="remove")
 ])
 @is_ochs_staff()
-async def suspect_command(interaction: discord.Interaction, action: app_commands.Choice[str], user: discord.User, reason: str = "Не указана"):
+async def suspect_cmd(interaction: discord.Interaction, action: app_commands.Choice[str], user: discord.User, reason: str = None):
     await interaction.response.defer(ephemeral=True)
     if action.value == "add":
+        if not reason:
+            return await interaction.followup.send("❌ Укажите причину при внесении в список подозреваемых.", ephemeral=True)
         roblox_id = db.check_link(user.id)
-        await add_suspect_entry(user.id, roblox_id, reason, interaction.user.mention)
+        await add_suspect_entry(user, roblox_id, 0, f"{reason} (Внёс: {interaction.user.mention})")
         await interaction.followup.send(f"✅ Пользователь {user.mention} внесён в список подозреваемых.", ephemeral=True)
     else:
         await remove_suspect_entry(user.id)
@@ -513,14 +464,15 @@ async def suspect_command(interaction: discord.Interaction, action: app_commands
 async def manual_link(interaction: discord.Interaction, user: discord.User, roblox_id: str):
     if not roblox_id.isdigit():
         return await interaction.response.send_message("❌ Roblox ID должен состоять только из цифр.", ephemeral=True)
-
+    
     r_id = int(roblox_id)
     existing_ds = db.get_discord_by_roblox(r_id)
     if existing_ds and existing_ds != user.id:
         return await interaction.response.send_message(f"❌ Этот Roblox ID уже привязан к пользователю <@{existing_ds}> (`{existing_ds}`). Сначала отвяжите его.", ephemeral=True)
 
     db.link_user(user.id, r_id)
-
+    roblox_username = await get_roblox_username(r_id)
+    
     guild = bot.get_guild(MAIN_GUILD_ID)
     member = guild.get_member(user.id) if guild else None
     if member:
@@ -529,8 +481,9 @@ async def manual_link(interaction: discord.Interaction, user: discord.User, robl
         try:
             if role_verify and role_verify not in member.roles: await member.add_roles(role_verify)
             if role_unreg and role_unreg in member.roles: await member.remove_roles(role_unreg)
+            if roblox_username:
+                await member.edit(nick=format_main_nick(member, roblox_username))
         except: pass
-        await apply_main_guild_nick(member, r_id)
 
     await interaction.response.send_message(f"✅ Пользователь {user.mention} успешно привязан к Roblox ID `{r_id}`.", ephemeral=True)
 
@@ -553,11 +506,11 @@ async def manual_unlink(interaction: discord.Interaction, user: discord.User):
         await interaction.response.send_message(f"❌ У пользователя {user.mention} нет привязанного аккаунта.", ephemeral=True)
 
 # --- АДМИНСКИЕ КОМАНДЫ ---
-@bot.tree.command(name="обновитьник", description="[АДМИН] Обновить ники всем верифицированным на основном сервере")
+@bot.tree.command(name="обновитьник", description="[АДМИН] Принудительно обновить ники всем верифицированным на основном сервере")
 @is_creator()
 async def update_all_nicks(interaction: discord.Interaction):
     await interaction.response.send_message("⏳ Начинаю обновление ников на основном сервере...")
-
+    
     try:
         conn = sqlite3.connect(db.DB_NAME)
         c = conn.cursor()
@@ -580,20 +533,15 @@ async def update_all_nicks(interaction: discord.Interaction):
         if not member: continue
 
         roblox_username = await get_roblox_username(roblox_id)
-        await asyncio.sleep(1.2)
-
+        await asyncio.sleep(1.2) 
+        
         if not roblox_username:
             error_count += 1
             continue
 
-        ds_display = member.global_name or member.name
-        new_nick = f"{ds_display} (@{roblox_username})"
-        if len(new_nick) > 32: new_nick = f"@{roblox_username}"
-        if len(new_nick) > 32: new_nick = new_nick[:32]
-
         try:
-            if member.nick != new_nick:
-                await member.edit(nick=new_nick)
+            new_nick = format_main_nick(member, roblox_username)
+            await member.edit(nick=new_nick)
             updated_count += 1
         except discord.Forbidden:
             no_rights += 1
@@ -606,7 +554,7 @@ async def update_all_nicks(interaction: discord.Interaction):
 @is_creator()
 async def list_registered(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-
+    
     try:
         conn = sqlite3.connect(db.DB_NAME)
         c = conn.cursor()
@@ -622,21 +570,21 @@ async def list_registered(interaction: discord.Interaction):
     guild = bot.get_guild(MAIN_GUILD_ID)
     if not guild:
         return await interaction.followup.send("❌ Бот не видит Основной сервер (проверьте ID).")
-
+    
     chunks = [linked_users[i:i + 15] for i in range(0, len(linked_users), 15)]
-
+    
     for idx, chunk in enumerate(chunks):
         embed = discord.Embed(
             title=f"📋 Список зарегистрированных (Стр. {idx + 1} из {len(chunks)})",
             color=discord.Color.blue()
         )
-
+        
         text = ""
         for discord_id, roblox_id in chunk:
             member = guild.get_member(discord_id) if guild else None
             name = member.mention if member else f"`{discord_id}`"
             text += f"{name} | Roblox ID: `{roblox_id}`\n"
-
+            
         embed.description = text
         embed.set_footer(text=f"Всего в базе: {len(linked_users)}")
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -646,17 +594,14 @@ async def list_registered(interaction: discord.Interaction):
 @is_creator()
 async def debug_chsp(interaction: discord.Interaction, link: str):
     await interaction.response.defer(ephemeral=True)
-
+    
     group_id = extract_group_id(link)
     if not group_id:
         return await interaction.followup.send("❌ Неверный формат ссылки или ID.", ephemeral=True)
-
+        
     group_name = await get_group_info(group_id)
     group_members = await get_all_group_members(group_id)
-
-    if group_members is None:
-        return await interaction.followup.send(f"❌ Группа **{group_name}** закрыта. Список участников скрыт.")
-
+    
     try:
         conn = sqlite3.connect(db.DB_NAME)
         c = conn.cursor()
@@ -667,24 +612,36 @@ async def debug_chsp(interaction: discord.Interaction, link: str):
         return await interaction.followup.send(f"❌ Ошибка БД: {e}")
 
     matches = []
-    for discord_id, roblox_id in linked_users:
-        if int(roblox_id) in group_members:
-            member = bot.get_guild(MAIN_GUILD_ID).get_member(discord_id)
-            if member:
-                matches.append(f"👤 **{member.name}** (`{discord_id}`) | Роблокс ID: `{roblox_id}`")
-            else:
-                matches.append(f"👤 Discord ID: `{discord_id}` | Роблокс ID: `{roblox_id}`")
+    if group_members is not None:
+        for discord_id, roblox_id in linked_users:
+            if int(roblox_id) in group_members:
+                member = bot.get_guild(MAIN_GUILD_ID).get_member(discord_id)
+                if member:
+                    matches.append(f"👤 **{member.name}** (`{discord_id}`) | Роблокс ID: `{roblox_id}`")
+                else:
+                    matches.append(f"👤 Discord ID: `{discord_id}` | Роблокс ID: `{roblox_id}`")
+    else:
+        for discord_id, roblox_id in linked_users:
+            u_groups = await get_user_roblox_groups(roblox_id)
+            await asyncio.sleep(0.3)
+            if group_id in u_groups:
+                member = bot.get_guild(MAIN_GUILD_ID).get_member(discord_id)
+                if member:
+                    matches.append(f"👤 **{member.name}** (`{discord_id}`) | Роблокс ID: `{roblox_id}`")
+                else:
+                    matches.append(f"👤 Discord ID: `{discord_id}` | Роблокс ID: `{roblox_id}`")
 
     embed = discord.Embed(title=f"🛠 Отладка группы: {group_name}", color=discord.Color.blue())
-
+    
     if matches:
         chunks = [matches[i:i + 15] for i in range(0, len(matches), 15)]
         for idx, chunk in enumerate(chunks):
             embed.add_field(name=f"Совпадения (часть {idx+1})", value="\n".join(chunk), inline=False)
     else:
         embed.description = "❌ В этой группе нет никого из верифицированных пользователей."
-
-    embed.set_footer(text=f"Всего в базе: {len(linked_users)} | Всего в группе: {len(group_members)}")
+        
+    total_grp = len(group_members) if group_members is not None else "Закрыта (проверено по профилям)"
+    embed.set_footer(text=f"Всего в базе: {len(linked_users)} | В группе: {total_grp}")
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 # --- ЧСП ---
@@ -731,12 +688,12 @@ async def force_check(interaction: discord.Interaction):
 async def ochs(interaction: discord.Interaction, user: discord.User, reason: str, roblox_nick: str = None, proof: str = None):
     if user.id == interaction.user.id: return await interaction.response.send_message("❌ Нельзя себя!", ephemeral=True)
     await interaction.response.send_message(f"⏳ Обрабатываю...")
-
+    
     if not roblox_nick:
         linked_r_id = db.check_link(user.id)
         if linked_r_id:
             r_name = await get_roblox_username(linked_r_id)
-            roblox_nick = f"@{r_name} (ID: {linked_r_id})" if r_name else f"ID: {linked_r_id}"
+            roblox_nick = f"{r_name} (ID: {linked_r_id})" if r_name else f"ID: {linked_r_id}"
         else:
             roblox_nick = "Роблокс не привязан"
 
@@ -812,7 +769,7 @@ async def check_temp_roles_loop():
 async def perform_global_chsp_check():
     chsp_groups = db.get_all_chsp_groups()
     if not chsp_groups: return "Групп в ЧСП нет."
-
+    
     conn = sqlite3.connect(db.DB_NAME)
     c = conn.cursor()
     c.execute("SELECT discord_id, roblox_id FROM links")
@@ -824,60 +781,84 @@ async def perform_global_chsp_check():
     kap_guild = bot.get_guild(KAP_GUILD_ID)
     if not main_guild: return "❌ Бот не на Основном."
 
-    bad_group_members = set()
-    for group_id, _, _ in chsp_groups:
-        members = await get_all_group_members(group_id)
-        if members: bad_group_members.update(members)
+    open_group_members = {}
 
-    if not bad_group_members:
-        return "⚠️ Не удалось получить участников групп (возможно, все группы закрыты)."
+    for group_id, group_name, group_link in chsp_groups:
+        g_id_int = int(group_id)
+        members = await get_all_group_members(g_id_int)
+        if members is None:
+            open_group_members[g_id_int] = None
+        else:
+            open_group_members[g_id_int] = members
 
     pending_list = db.get_all_pending()
     pending_dict = {}
     for d_id, r_id, g_id, dl, n12, n1 in pending_list:
         if d_id not in pending_dict: pending_dict[d_id] = {}
-        pending_dict[d_id][g_id] = True
+        pending_dict[d_id][int(g_id)] = True
 
     for discord_id, roblox_id in linked_users:
         if db.is_banned(discord_id): continue
         checked_users += 1
+        r_id_int = int(roblox_id)
 
-        if int(roblox_id) in bad_group_members:
-            user_groups = await get_user_roblox_groups(roblox_id)
-            for group_id, group_name, group_link in chsp_groups:
-                if group_id in user_groups:
-                    if discord_id not in pending_dict or group_id not in pending_dict[discord_id]:
-                        strikes = db.get_strikes(discord_id)
-                        hours = 12 if strikes > 0 else 72
-                        deadline = datetime.datetime.now().timestamp() + (hours * 3600)
-                        try:
-                            member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
-                            if member:
-                                view = CheckGroupView(group_id)
-                                dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас {hours} часов на выход.**\n⏰ <t:{int(deadline)}:F>\n\n🔹 [Выйти]({group_link})"
-                                await member.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
-                                db.add_pending_chsp(discord_id, roblox_id, group_id, deadline)
-                                await add_suspect_entry(discord_id, roblox_id, f"Состоит в запрещённой группе: {group_name}", "Система (ЧСП)")
-                                if discord_id not in pending_dict: pending_dict[discord_id] = {}
-                                pending_dict[discord_id][group_id] = True
-                                warned_count += 1
-                        except: pass
+        matched_group = None
+        user_groups_cache = None
+
+        for group_id, group_name, group_link in chsp_groups:
+            g_id_int = int(group_id)
+            members_set = open_group_members.get(g_id_int)
+            if members_set is not None:
+                if r_id_int in members_set:
+                    matched_group = (g_id_int, group_name, group_link)
                     break
+            else:
+                if user_groups_cache is None:
+                    user_groups_cache = await get_user_roblox_groups(r_id_int)
+                    await asyncio.sleep(0.3)
+                if g_id_int in user_groups_cache:
+                    matched_group = (g_id_int, group_name, group_link)
+                    break
+
+        if matched_group:
+            g_id_int, group_name, group_link = matched_group
+            if discord_id not in pending_dict or g_id_int not in pending_dict[discord_id]:
+                strikes = db.get_strikes(discord_id)
+                hours = 12 if strikes > 0 else 72
+                deadline = datetime.datetime.now().timestamp() + (hours * 3600)
+
+                db.add_pending_chsp(discord_id, r_id_int, g_id_int, deadline)
+                if discord_id not in pending_dict: pending_dict[discord_id] = {}
+                pending_dict[discord_id][g_id_int] = True
+                warned_count += 1
+
+                member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
+                user_obj = member or await bot.fetch_user(discord_id)
+
+                if user_obj:
+                    await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**", deadline)
+
+                if member:
+                    try:
+                        view = CheckGroupView(g_id_int)
+                        dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас {hours} часов на выход.**\n⏰ <t:{int(deadline)}:F>\n\n🔹 [Выйти]({group_link})"
+                        await member.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
+                    except: pass
         else:
             if discord_id in pending_dict:
-                for group_id in list(pending_dict[discord_id].keys()):
-                    db.remove_pending_chsp(discord_id, group_id)
+                for g_id_int in list(pending_dict[discord_id].keys()):
+                    db.remove_pending_chsp(discord_id, g_id_int)
                     db.add_strike(discord_id)
-                    await remove_suspect_entry(discord_id)
+                    await remove_suspect_entry(discord_id, g_id_int)
                     try:
                         member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
                         if member: await member.send(embed=discord.Embed(description=f"✅ **Обвинения сняты**\nВы вышли из плохой группы.", color=discord.Color.green()))
                     except: pass
-                    del pending_dict[discord_id][group_id]
+                    del pending_dict[discord_id][g_id_int]
+                    
+    return f"✅ Проверено: **{checked_users}**. Новых предупреждений: **{warned_count}**."
 
-    return f"✅ Проверено: **{checked_users}**. Предупреждений: **{warned_count}**."
-
-@tasks.loop(minutes=30)
+@tasks.loop(minutes=10)
 async def monitor_chsp(): await perform_global_chsp_check()
 
 @tasks.loop(minutes=1)
@@ -898,10 +879,10 @@ async def check_deadlines_loop():
             g_info = db.get_chsp_group_by_id(g_id)
             g_name = g_info[0] if g_info else "Неизвестная"
             r_name = await get_roblox_username(r_id)
-            r_nick_str = f"@{r_name} (ID: {r_id})" if r_name else f"ID: {r_id}"
-            await remove_suspect_entry(d_id)
-            await perform_ochs(user, f"Не вышел из ЧСП ({g_name})", r_nick_str, None, "Система")
+            r_str = f"{r_name} (ID: {r_id})" if r_name else f"ID: {r_id}"
+            await perform_ochs(user, f"Не вышел из ЧСП ({g_name})", r_str, None, "Система")
             db.remove_pending_chsp(d_id, g_id)
+            await remove_suspect_entry(d_id, g_id)
         except: pass
 
 async def perform_ochs(user: discord.User, reason: str, roblox_nick: str, proof: str, moderator_name: str):
@@ -949,6 +930,7 @@ async def handle_unban(interaction: discord.Interaction, user: discord.User):
     try:
         db.remove_ban(user.id)
         db.remove_pending_chsp(user.id)
+        await remove_suspect_entry(user.id)
         db_status = "✅ Удален"
     except: db_status = "❌ Ошибка"
     await interaction.followup.send(embed=discord.Embed(description=f"# ✅ Вынесен из ОЧС {user.mention}\n{db_status}", color=discord.Color(16711680)))
