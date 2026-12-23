@@ -90,6 +90,9 @@ class DynamicLeaveButton(discord.ui.DynamicItem[discord.ui.Button], template=r'c
         group_name = g_info[0] if g_info else f"ID {self.group_id}"
         
         user_groups = await get_user_roblox_groups(roblox_id)
+        if user_groups is None:
+            return await interaction.followup.send("⚠️ Roblox API временно не отвечает, попробуйте нажать через 10 секунд.", ephemeral=True)
+
         if self.group_id in user_groups:
             await interaction.followup.send(f"❌ **Вы все еще в группе {group_name}!**", ephemeral=True)
         else:
@@ -249,12 +252,12 @@ async def get_all_group_members(group_id):
             if cursor: url += f"&cursor={cursor}"
             
             try:
-                async with session.get(url, headers=headers) as resp:
+                async with session.get(url, headers=headers, timeout=10) as resp:
                     if resp.status == 403: return None
                     if resp.status == 429:
                         await asyncio.sleep(5)
                         continue
-                    if resp.status != 200: break
+                    if resp.status != 200: return None
                     
                     data = await resp.json()
                     for user in data.get("data", []):
@@ -262,16 +265,16 @@ async def get_all_group_members(group_id):
                     
                     cursor = data.get("nextPageCursor")
                     if not cursor: break
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.4)
             except Exception as e:
                 print(f"[!] Ошибка парсинга группы {group_id}: {e}")
-                break
+                return None
     return members
 
 async def get_user_roblox_groups(roblox_id):
     url = f"https://groups.roblox.com/v1/users/{roblox_id}/groups/roles"
     headers = {"User-Agent": "Mozilla/5.0"}
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=headers, timeout=10) as resp:
@@ -279,18 +282,20 @@ async def get_user_roblox_groups(roblox_id):
                         data = await resp.json()
                         return [int(group["group"]["id"]) for group in data.get("data", [])]
                     elif resp.status == 429:
-                        await asyncio.sleep(10)
+                        await asyncio.sleep(5)
                         continue
-                    else: return []
-        except Exception: await asyncio.sleep(2)
-    return []
+                    else:
+                        return None
+        except Exception:
+            await asyncio.sleep(2)
+    return None
 
 async def get_group_info(group_id):
     url = f"https://groups.roblox.com/v1/groups/{group_id}"
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers=headers) as resp:
+            async with session.get(url, headers=headers, timeout=10) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     return data.get("name", "Неизвестная группа")
@@ -624,7 +629,7 @@ async def debug_chsp(interaction: discord.Interaction, link: str):
         for discord_id, roblox_id in linked_users:
             u_groups = await get_user_roblox_groups(roblox_id)
             await asyncio.sleep(0.3)
-            if group_id in u_groups:
+            if u_groups and group_id in u_groups:
                 member = bot.get_guild(MAIN_GUILD_ID).get_member(discord_id)
                 if member:
                     matches.append(f"👤 **{member.name}** (`{discord_id}`) | Роблокс ID: `{roblox_id}`")
@@ -781,44 +786,30 @@ async def perform_global_chsp_check():
     kap_guild = bot.get_guild(KAP_GUILD_ID)
     if not main_guild: return "❌ Бот не на Основном."
 
-    open_group_members = {}
-
-    for group_id, group_name, group_link in chsp_groups:
-        g_id_int = int(group_id)
-        members = await get_all_group_members(g_id_int)
-        if members is None:
-            open_group_members[g_id_int] = None
-        else:
-            open_group_members[g_id_int] = members
-
     pending_list = db.get_all_pending()
     pending_dict = {}
     for d_id, r_id, g_id, dl, n12, n1 in pending_list:
         if d_id not in pending_dict: pending_dict[d_id] = {}
         pending_dict[d_id][int(g_id)] = True
 
+    chsp_map = {int(g_id): (g_name, g_link) for g_id, g_name, g_link in chsp_groups}
+
     for discord_id, roblox_id in linked_users:
         if db.is_banned(discord_id): continue
         checked_users += 1
         r_id_int = int(roblox_id)
 
-        matched_group = None
-        user_groups_cache = None
+        user_groups = await get_user_roblox_groups(r_id_int)
+        await asyncio.sleep(0.35)
 
-        for group_id, group_name, group_link in chsp_groups:
-            g_id_int = int(group_id)
-            members_set = open_group_members.get(g_id_int)
-            if members_set is not None:
-                if r_id_int in members_set:
-                    matched_group = (g_id_int, group_name, group_link)
-                    break
-            else:
-                if user_groups_cache is None:
-                    user_groups_cache = await get_user_roblox_groups(r_id_int)
-                    await asyncio.sleep(0.3)
-                if g_id_int in user_groups_cache:
-                    matched_group = (g_id_int, group_name, group_link)
-                    break
+        if user_groups is None:
+            continue
+
+        matched_group = None
+        for g_id_int, (group_name, group_link) in chsp_map.items():
+            if g_id_int in user_groups:
+                matched_group = (g_id_int, group_name, group_link)
+                break
 
         if matched_group:
             g_id_int, group_name, group_link = matched_group
@@ -833,16 +824,21 @@ async def perform_global_chsp_check():
                 warned_count += 1
 
                 member = main_guild.get_member(discord_id) or (kap_guild.get_member(discord_id) if kap_guild else None)
-                user_obj = member or await bot.fetch_user(discord_id)
+                user_obj = member
+                if not user_obj:
+                    try:
+                        user_obj = await bot.fetch_user(discord_id)
+                    except:
+                        user_obj = None
 
                 if user_obj:
                     await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**", deadline)
 
-                if member:
+                if user_obj:
                     try:
                         view = CheckGroupView(g_id_int)
                         dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас {hours} часов на выход.**\n⏰ <t:{int(deadline)}:F>\n\n🔹 [Выйти]({group_link})"
-                        await member.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
+                        await user_obj.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
                     except: pass
         else:
             if discord_id in pending_dict:
