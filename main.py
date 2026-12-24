@@ -158,7 +158,6 @@ class MyBot(commands.Bot):
         self.add_view(VerifyStartView())
         self.add_dynamic_items(DynamicLeaveButton)
         
-        # Очищаем старые серверные дубликаты команд и оставляем только глобальные
         for g_id in [MAIN_GUILD_ID, KAP_GUILD_ID]:
             try:
                 g_obj = discord.Object(id=g_id)
@@ -333,11 +332,17 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
             channel = await bot.fetch_channel(SUSPECTS_CHANNEL_ID)
         except Exception as e:
             print(f"[!] Не удалось найти канал подозреваемых {SUSPECTS_CHANNEL_ID}: {e}")
-            return
+            return False, f"Канал `{SUSPECTS_CHANNEL_ID}` не найден (`{e}`)"
     
     existing_msg_id = db.get_suspect_msg_id(user.id)
     if existing_msg_id:
-        return
+        try:
+            await channel.fetch_message(existing_msg_id)
+            return True, "Уже опубликован в канале"
+        except discord.NotFound:
+            db.remove_suspect(user.id)
+        except Exception:
+            db.remove_suspect(user.id)
 
     r_nick = await get_roblox_username(roblox_id) if roblox_id else None
     r_str = f"`{r_nick}` (ID: `{roblox_id}`)" if r_nick else (f"ID: `{roblox_id}`" if roblox_id else "`Не привязан`")
@@ -354,8 +359,10 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
     try:
         msg = await channel.send(embed=embed)
         db.add_suspect(user.id, msg.id, reason, moderator_mention)
+        return True, "Опубликован"
     except Exception as e:
         print(f"[!] Ошибка отправки в канал подозреваемых: {e}")
+        return False, f"Ошибка отправки в канал: `{e}`"
 
 async def remove_suspect_entry(discord_id: int):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
@@ -449,6 +456,56 @@ async def firebase_verification_loop(): await check_firebase_codes()
 # =====================================================================
 # КОМАНДЫ
 # =====================================================================
+
+# --- ПОВТОРНАЯ РАССЫЛКА УВЕДОМЛЕНИЙ ЧСП И СИНХРОНИЗАЦИЯ КАНАЛА ПОДОЗРЕВАЕМЫХ ---
+@bot.tree.command(name="сбросить_оповещения_чсп", description="[АДМИН] Переотправить уведомления в ЛС и опубликовать всех подозреваемых в канал")
+@is_creator()
+async def reset_chsp_alerts(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    
+    pending_list = db.get_all_pending()
+    if not pending_list:
+        return await interaction.followup.send("📭 Очередь нарушителей (`chsp_pending`) пуста. Запусти `/перепроверить_всех_игроков`.", ephemeral=True)
+
+    main_guild = bot.get_guild(MAIN_GUILD_ID)
+    kap_guild = bot.get_guild(KAP_GUILD_ID)
+    
+    report_lines = []
+    for d_id, r_id, g_id, dl, n12, n1 in pending_list:
+        g_info = db.get_chsp_group_by_id(g_id)
+        group_name = g_info[0] if g_info else f"Группа {g_id}"
+        group_link = g_info[1] if g_info else f"https://www.roblox.com/groups/{g_id}"
+        
+        member = (main_guild.get_member(d_id) if main_guild else None) or (kap_guild.get_member(d_id) if kap_guild else None)
+        user_obj = member
+        if not user_obj:
+            try:
+                user_obj = await bot.fetch_user(d_id)
+            except:
+                user_obj = None
+        
+        if not user_obj:
+            report_lines.append(f"• `{d_id}`: пользователь не найден в Discord")
+            continue
+
+        # 1. Публикация в канал подозреваемых
+        ch_ok, ch_status = await add_suspect_entry(user_obj, r_id, g_id, f"Состоит в группе ЧСП: **{group_name}**", dl)
+        
+        # 2. Отправка ЛС
+        try:
+            view = CheckGroupView(int(g_id))
+            dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас есть время на выход до:**\n⏰ <t:{int(dl)}:F> (<t:{int(dl)}:R>)\n\n🔹 [Выйти]({group_link})"
+            await user_obj.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
+            dm_status = "✅ ЛС отправлено"
+        except discord.Forbidden:
+            dm_status = "❌ ЛС закрыты"
+        except Exception as e:
+            dm_status = f"❌ Ошибка ЛС ({e})"
+
+        report_lines.append(f"• {user_obj.mention} (`{d_id}`): {dm_status} | Канал: {ch_status}")
+        await asyncio.sleep(0.5)
+
+    await interaction.followup.send("**Результат повторной рассылки:**\n" + "\n".join(report_lines), ephemeral=True)
 
 # --- ТЕСТ-ДИАГНОСТИКА БАЗЫ ДАННЫХ (ЛИЧНО СОЗДАТЕЛЮ) ---
 @bot.tree.command(name="тест_база", description="[АДМИН] Вывести списки ЧСП групп, подозреваемых и ОЧС лично в ЛС")
@@ -553,8 +610,11 @@ async def suspect_cmd(interaction: discord.Interaction, action: app_commands.Cho
         if not reason:
             return await interaction.followup.send("❌ Укажите причину при внесении в список подозреваемых.", ephemeral=True)
         roblox_id = db.check_link(user.id)
-        await add_suspect_entry(user, roblox_id, 0, f"{reason} (Внёс: {interaction.user.mention})", moderator_mention=interaction.user.mention)
-        await interaction.followup.send(f"✅ Пользователь {user.mention} внесён в список подозреваемых.", ephemeral=True)
+        ok, status = await add_suspect_entry(user, roblox_id, 0, f"{reason} (Внёс: {interaction.user.mention})", moderator_mention=interaction.user.mention)
+        if ok:
+            await interaction.followup.send(f"✅ Пользователь {user.mention} внесён в список подозреваемых ({status}).", ephemeral=True)
+        else:
+            await interaction.followup.send(f"❌ Не удалось опубликовать в канал: {status}", ephemeral=True)
     else:
         await remove_suspect_entry(user.id)
         await interaction.followup.send(f"✅ Пользователь {user.mention} вынесен из списка подозреваемых.", ephemeral=True)
@@ -939,8 +999,7 @@ async def perform_global_chsp_check():
                         await user_obj.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
                     except: pass
             else:
-                # Если игрок уже был в pending, но ещё не добавлен в канал подозреваемых — досылаем пост
-                if user_obj and not db.get_suspect_msg_id(discord_id):
+                if user_obj:
                     await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**")
         else:
             if discord_id in pending_dict:
