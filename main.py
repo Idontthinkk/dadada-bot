@@ -323,9 +323,38 @@ def extract_group_id(link: str):
     return None
 
 # =====================================================================
-# СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ / ФОРУМ В КАП)
+# СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ / ФОРУМ В КАП) — БЕЗ ДУБЛЕЙ
 # =====================================================================
+async def find_existing_suspect_thread(channel, discord_id: int):
+    id_str = str(discord_id)
+    threads_to_check = []
+    if hasattr(channel, "threads"):
+        threads_to_check.extend(channel.threads)
+    if hasattr(channel, "archived_threads"):
+        try:
+            async for t in channel.archived_threads(limit=50):
+                threads_to_check.append(t)
+        except Exception:
+            pass
+
+    for t in threads_to_check:
+        if id_str in t.name:
+            return t.id
+        try:
+            starter = t.starter_message or await t.fetch_message(t.id)
+            if starter and starter.embeds:
+                desc = starter.embeds[0].description or ""
+                if id_str in desc:
+                    return t.id
+        except Exception:
+            pass
+    return None
+
 async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None, moderator_mention: str = "Система"):
+    existing_target_id = db.get_suspect_msg_id(user.id)
+    if existing_target_id:
+        return True, "Уже в базе подозреваемых"
+
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
     if not channel:
         try:
@@ -333,23 +362,24 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
         except Exception as e:
             print(f"[!] Не удалось найти канал подозреваемых {SUSPECTS_CHANNEL_ID}: {e}")
             return False, f"Канал `{SUSPECTS_CHANNEL_ID}` не найден (`{e}`)"
-    
+
     is_forum = isinstance(channel, discord.ForumChannel) or hasattr(channel, "create_thread")
 
-    existing_target_id = db.get_suspect_msg_id(user.id)
-    if existing_target_id:
+    if is_forum:
+        found_thread_id = await find_existing_suspect_thread(channel, user.id)
+        if found_thread_id:
+            db.add_suspect(user.id, found_thread_id, reason, moderator_mention)
+            return True, "Ветка уже существует (синхронизировано с БД)"
+    else:
         try:
-            if is_forum:
-                thread = channel.get_thread(existing_target_id) if hasattr(channel, "get_thread") else None
-                if not thread:
-                    thread = await bot.fetch_channel(existing_target_id)
-                if thread:
-                    return True, "Ветка уже создана в форуме"
-            else:
-                await channel.fetch_message(existing_target_id)
-                return True, "Уже опубликован в канале"
+            async for m in channel.history(limit=50):
+                if m.author == bot.user and m.embeds:
+                    desc = m.embeds[0].description or ""
+                    if str(user.id) in desc:
+                        db.add_suspect(user.id, m.id, reason, moderator_mention)
+                        return True, "Сообщение уже существует (синхронизировано с БД)"
         except Exception:
-            db.remove_suspect(user.id)
+            pass
 
     r_nick = await get_roblox_username(roblox_id) if roblox_id else None
     r_str = f"`{r_nick}` (ID: `{roblox_id}`)" if r_nick else (f"ID: `{roblox_id}`" if roblox_id else "`Не привязан`")
@@ -365,7 +395,7 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
     )
     try:
         if is_forum:
-            created = await channel.create_thread(name=f"Подозреваемый | {user.name}", embed=embed)
+            created = await channel.create_thread(name=f"Подозреваемый | {user.name} ({user.id})", embed=embed)
             thread_obj = created.thread if hasattr(created, "thread") else created
             db.add_suspect(user.id, thread_obj.id, reason, moderator_mention)
             return True, "Создана ветка в форуме"
@@ -397,6 +427,14 @@ async def remove_suspect_entry(discord_id: int):
             else:
                 msg = await channel.fetch_message(target_id)
                 await msg.delete()
+        except:
+            pass
+    if is_forum and channel:
+        try:
+            id_str = str(discord_id)
+            for t in list(getattr(channel, "threads", [])):
+                if id_str in t.name:
+                    await t.delete()
         except:
             pass
     db.remove_suspect(discord_id)
@@ -479,7 +517,7 @@ async def firebase_verification_loop(): await check_firebase_codes()
 # =====================================================================
 
 # --- ПОВТОРНАЯ РАССЫЛКА УВЕДОМЛЕНИЙ ЧСП И СИНХРОНИЗАЦИЯ КАНАЛА ПОДОЗРЕВАЕМЫХ ---
-@bot.tree.command(name="сбросить_оповещения_чсп", description="[АДМИН] Переотправить уведомления в ЛС и опубликовать всех подозреваемых в форум")
+@bot.tree.command(name="сбросить_оповещения_чсп", description="[АДМИН] Переотправить уведомления в ЛС и синхронизировать форум подозреваемых")
 @is_creator()
 async def reset_chsp_alerts(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -1015,7 +1053,7 @@ async def perform_global_chsp_check():
                         await user_obj.send(embed=discord.Embed(description=dm_text, color=discord.Color.orange()), view=view)
                     except: pass
             else:
-                if user_obj:
+                if user_obj and not db.get_suspect_msg_id(discord_id):
                     await add_suspect_entry(user_obj, r_id_int, g_id_int, f"Состоит в группе ЧСП: **{group_name}**")
         else:
             if discord_id in pending_dict:
