@@ -334,11 +334,15 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
             print(f"[!] Не удалось найти канал подозреваемых {SUSPECTS_CHANNEL_ID}: {e}")
             return False, f"Канал `{SUSPECTS_CHANNEL_ID}` не найден (`{e}`)"
     
+    is_forum = isinstance(channel, discord.ForumChannel) or hasattr(channel, "create_thread")
+
     existing_target_id = db.get_suspect_msg_id(user.id)
     if existing_target_id:
         try:
-            if isinstance(channel, discord.ForumChannel):
-                thread = channel.get_thread(existing_target_id) or await bot.fetch_channel(existing_target_id)
+            if is_forum:
+                thread = channel.get_thread(existing_target_id) if hasattr(channel, "get_thread") else None
+                if not thread:
+                    thread = await bot.fetch_channel(existing_target_id)
                 if thread:
                     return True, "Ветка уже создана в форуме"
             else:
@@ -360,7 +364,7 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
         timestamp=datetime.datetime.now()
     )
     try:
-        if isinstance(channel, discord.ForumChannel):
+        if is_forum:
             created = await channel.create_thread(name=f"Подозреваемый | {user.name}", embed=embed)
             thread_obj = created.thread if hasattr(created, "thread") else created
             db.add_suspect(user.id, thread_obj.id, reason, moderator_mention)
@@ -380,11 +384,14 @@ async def remove_suspect_entry(discord_id: int):
             channel = await bot.fetch_channel(SUSPECTS_CHANNEL_ID)
         except:
             channel = None
+    is_forum = channel and (isinstance(channel, discord.ForumChannel) or hasattr(channel, "create_thread"))
     target_id = db.get_suspect_msg_id(discord_id)
     if target_id and channel:
         try:
-            if isinstance(channel, discord.ForumChannel):
-                thread = channel.get_thread(target_id) or await bot.fetch_channel(target_id)
+            if is_forum:
+                thread = channel.get_thread(target_id) if hasattr(channel, "get_thread") else None
+                if not thread:
+                    thread = await bot.fetch_channel(target_id)
                 if thread:
                     await thread.delete()
             else:
