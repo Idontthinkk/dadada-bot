@@ -323,7 +323,7 @@ def extract_group_id(link: str):
     return None
 
 # =====================================================================
-# СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ В КАП)
+# СПИСОК ПОДОЗРЕВАЕМЫХ (КАНАЛ / ФОРУМ В КАП)
 # =====================================================================
 async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: int, reason: str, deadline_ts: float = None, moderator_mention: str = "Система"):
     channel = bot.get_channel(SUSPECTS_CHANNEL_ID)
@@ -334,13 +334,16 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
             print(f"[!] Не удалось найти канал подозреваемых {SUSPECTS_CHANNEL_ID}: {e}")
             return False, f"Канал `{SUSPECTS_CHANNEL_ID}` не найден (`{e}`)"
     
-    existing_msg_id = db.get_suspect_msg_id(user.id)
-    if existing_msg_id:
+    existing_target_id = db.get_suspect_msg_id(user.id)
+    if existing_target_id:
         try:
-            await channel.fetch_message(existing_msg_id)
-            return True, "Уже опубликован в канале"
-        except discord.NotFound:
-            db.remove_suspect(user.id)
+            if isinstance(channel, discord.ForumChannel):
+                thread = channel.get_thread(existing_target_id) or await bot.fetch_channel(existing_target_id)
+                if thread:
+                    return True, "Ветка уже создана в форуме"
+            else:
+                await channel.fetch_message(existing_target_id)
+                return True, "Уже опубликован в канале"
         except Exception:
             db.remove_suspect(user.id)
 
@@ -357,9 +360,15 @@ async def add_suspect_entry(user: discord.abc.User, roblox_id: int, group_id: in
         timestamp=datetime.datetime.now()
     )
     try:
-        msg = await channel.send(embed=embed)
-        db.add_suspect(user.id, msg.id, reason, moderator_mention)
-        return True, "Опубликован"
+        if isinstance(channel, discord.ForumChannel):
+            created = await channel.create_thread(name=f"Подозреваемый | {user.name}", embed=embed)
+            thread_obj = created.thread if hasattr(created, "thread") else created
+            db.add_suspect(user.id, thread_obj.id, reason, moderator_mention)
+            return True, "Создана ветка в форуме"
+        else:
+            msg = await channel.send(embed=embed)
+            db.add_suspect(user.id, msg.id, reason, moderator_mention)
+            return True, "Опубликован"
     except Exception as e:
         print(f"[!] Ошибка отправки в канал подозреваемых: {e}")
         return False, f"Ошибка отправки в канал: `{e}`"
@@ -371,11 +380,16 @@ async def remove_suspect_entry(discord_id: int):
             channel = await bot.fetch_channel(SUSPECTS_CHANNEL_ID)
         except:
             channel = None
-    msg_id = db.get_suspect_msg_id(discord_id)
-    if msg_id and channel:
+    target_id = db.get_suspect_msg_id(discord_id)
+    if target_id and channel:
         try:
-            msg = await channel.fetch_message(msg_id)
-            await msg.delete()
+            if isinstance(channel, discord.ForumChannel):
+                thread = channel.get_thread(target_id) or await bot.fetch_channel(target_id)
+                if thread:
+                    await thread.delete()
+            else:
+                msg = await channel.fetch_message(target_id)
+                await msg.delete()
         except:
             pass
     db.remove_suspect(discord_id)
@@ -458,7 +472,7 @@ async def firebase_verification_loop(): await check_firebase_codes()
 # =====================================================================
 
 # --- ПОВТОРНАЯ РАССЫЛКА УВЕДОМЛЕНИЙ ЧСП И СИНХРОНИЗАЦИЯ КАНАЛА ПОДОЗРЕВАЕМЫХ ---
-@bot.tree.command(name="сбросить_оповещения_чсп", description="[АДМИН] Переотправить уведомления в ЛС и опубликовать всех подозреваемых в канал")
+@bot.tree.command(name="сбросить_оповещения_чсп", description="[АДМИН] Переотправить уведомления в ЛС и опубликовать всех подозреваемых в форум")
 @is_creator()
 async def reset_chsp_alerts(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -488,10 +502,8 @@ async def reset_chsp_alerts(interaction: discord.Interaction):
             report_lines.append(f"• `{d_id}`: пользователь не найден в Discord")
             continue
 
-        # 1. Публикация в канал подозреваемых
         ch_ok, ch_status = await add_suspect_entry(user_obj, r_id, g_id, f"Состоит в группе ЧСП: **{group_name}**", dl)
         
-        # 2. Отправка ЛС
         try:
             view = CheckGroupView(int(g_id))
             dm_text = f"# ⚠️ ВНИМАНИЕ!\nВы в проекте **{group_name}**.\n**У вас есть время на выход до:**\n⏰ <t:{int(dl)}:F> (<t:{int(dl)}:R>)\n\n🔹 [Выйти]({group_link})"
@@ -502,7 +514,7 @@ async def reset_chsp_alerts(interaction: discord.Interaction):
         except Exception as e:
             dm_status = f"❌ Ошибка ЛС ({e})"
 
-        report_lines.append(f"• {user_obj.mention} (`{d_id}`): {dm_status} | Канал: {ch_status}")
+        report_lines.append(f"• {user_obj.mention} (`{d_id}`): {dm_status} | Форум: {ch_status}")
         await asyncio.sleep(0.5)
 
     await interaction.followup.send("**Результат повторной рассылки:**\n" + "\n".join(report_lines), ephemeral=True)
@@ -533,14 +545,12 @@ async def test_db_dump(interaction: discord.Interaction):
     except Exception as e:
         return await interaction.followup.send(f"❌ Ошибка чтения БД: `{e}`", ephemeral=True)
 
-    # 1. Группы в ЧСП
     if chsp_rows:
         chsp_lines = [f"• **{g_name}** (`{g_id}`) — {reason} | Мод: {mod} ({date})" for g_id, g_name, reason, mod, date in chsp_rows]
         chsp_text = "\n".join(chsp_lines)
     else:
         chsp_text = "📭 Пусто"
 
-    # 2. Подозреваемые (таблица suspects + таймеры chsp_pending)
     susp_lines = []
     seen_ids = set()
     for d_id, r_id, g_id, dl in pending_rows:
@@ -553,7 +563,6 @@ async def test_db_dump(interaction: discord.Interaction):
             susp_lines.append(f"• <@{d_id}> (`{d_id}`) | Причина: {reason_val}")
     susp_text = "\n".join(susp_lines) if susp_lines else "📭 Пусто"
 
-    # 3. Список ОЧС
     if bans_rows:
         bans_lines = [f"• **{d_name}** (`{d_id}`) | R: `{r_nick}` — {reason} ({date})" for d_id, d_name, r_nick, reason, mod, date in bans_rows]
         bans_text = "\n".join(bans_lines)
@@ -614,7 +623,7 @@ async def suspect_cmd(interaction: discord.Interaction, action: app_commands.Cho
         if ok:
             await interaction.followup.send(f"✅ Пользователь {user.mention} внесён в список подозреваемых ({status}).", ephemeral=True)
         else:
-            await interaction.followup.send(f"❌ Не удалось опубликовать в канал: {status}", ephemeral=True)
+            await interaction.followup.send(f"❌ Не удалось опубликовать: {status}", ephemeral=True)
     else:
         await remove_suspect_entry(user.id)
         await interaction.followup.send(f"✅ Пользователь {user.mention} вынесен из списка подозреваемых.", ephemeral=True)
